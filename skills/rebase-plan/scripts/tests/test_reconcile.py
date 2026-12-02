@@ -112,6 +112,42 @@ class ReconcileTests(unittest.TestCase):
         self.assertIn("field_span", claim)
         self.assertEqual(claim["status"], "unverified")
 
+    def test_verification_table_command_is_claimed(self):
+        self.plan.write_text(PLAN.replace(
+            "**Verification:** The command `pytest tests/test_example.py` passes.",
+            "**Verification:** Tests pass.",
+        ))
+        code, data = run_json("claims", "--plan", str(self.plan))
+        self.assertEqual(code, 0)
+        self.assertTrue(any(
+            claim["section"] == "verification-contract" and claim["value"] == "pytest tests/test_example.py"
+            for claim in data["claims"]
+        ))
+
+    def test_path_line_and_url_tokens(self):
+        self.plan.write_text(PLAN.replace(
+            "- `src/old.py`",
+            "- `src/old.py:12` and `https://example.com/docs`",
+        ))
+        code, data = run_json("claims", "--plan", str(self.plan))
+        self.assertEqual(code, 0)
+        values = [claim["value"] for claim in data["claims"]]
+        self.assertIn("src/old.py", values)
+        self.assertNotIn("src/old.py:12", values)
+        self.assertFalse(any(value.startswith("https://") for value in values))
+
+    def test_apply_missing_field(self):
+        edits = [{"section": "u1", "field": "NoSuchField", "old": "src/old.py", "new": "src/new.py"}]
+        code, data = run_json("apply", "--plan", str(self.plan), "--edits", json.dumps(edits))
+        self.assertNotEqual(code, 0)
+        self.assertEqual(data["error"], "field_not_found")
+
+    def test_apply_missing_section_with_span(self):
+        edits = [{"section": "u9", "span": [1, 5], "old": "src/old.py", "new": "src/new.py"}]
+        code, data = run_json("apply", "--plan", str(self.plan), "--edits", json.dumps(edits))
+        self.assertNotEqual(code, 0)
+        self.assertEqual(data["error"], "section_not_found")
+
     def test_truncation(self):
         code, data = run_json("claims", "--plan", str(self.plan), "--max-claims", "1")
         self.assertEqual(code, 0)
@@ -127,12 +163,20 @@ class ReconcileTests(unittest.TestCase):
         self.assertIn("# example: src/old.py", text)
         self.assertEqual(text.count("src/new.py"), 1)
 
-    def test_apply_rejects_non_unique_in_field(self):
+    def test_apply_scopes_approach_field(self):
         edits = [{"section": "u1", "field": "Approach", "old": "src/old.py", "new": "src/new.py"}]
         code, data = run_json("apply", "--plan", str(self.plan), "--edits", json.dumps(edits))
         self.assertEqual(code, 0, data)
+        text = self.plan.read_text()
         # The Approach field contains the path once; the code fence is outside the field span.
-        self.assertIn("src/new.py", self.plan.read_text())
+        self.assertIn("Move `src/new.py`", text)
+        self.assertIn("# example: src/old.py", text)
+
+    def test_apply_rejects_fenced_block(self):
+        edits = [{"section": "u1", "old": "# example: src/old.py", "new": "# example: src/new.py"}]
+        code, data = run_json("apply", "--plan", str(self.plan), "--edits", json.dumps(edits))
+        self.assertNotEqual(code, 0)
+        self.assertEqual(data["error"], "edit_in_fenced_block")
 
     def test_apply_digest_guard(self):
         edits = [{"section": "u1", "field": "Files", "old": "src/old.py", "new": "src/new.py"}]

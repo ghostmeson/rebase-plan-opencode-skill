@@ -14,6 +14,7 @@ Read this at Phase 0 and Phase 1. The passport is a cache, never authority.
     "digest": "<sha256>",
     "post_run_digest": "<sha256>",
     "format": "md",
+    "truncated": false,
     "sections": [{"id": "u3", "digest": "<sha256>"}]
   },
   "repo": {"identity": "<sha256>", "head": "<commit>", "head_tree": "<tree>"},
@@ -55,7 +56,10 @@ Read this at Phase 0 and Phase 1. The passport is a cache, never authority.
     "result": "rebased",
     "verified_head": "<commit>",
     "plan_digest": "<sha256>",
-    "coverage": "full"
+    "coverage": "full",
+    "conflicts": [],
+    "partial_landing_required": false,
+    "partial_landing_confirmed": false
   }
 }
 ```
@@ -85,7 +89,7 @@ The passport never defines probes. The plan and the closed probe grammar do. A p
 - no dirty or untracked path in the read or write set;
 - no design-corpus change;
 - `last_run.coverage` is full for locators, write-set, design, and git;
-- every claim is `verified` or `unchanged`.
+- every claim is `verified`, `unchanged`, `changed`, or `already_upstream`.
 
 `current_uncommitted` is legal only when the plan's current digest equals `plan.post_run_digest`, the plan is dirty, `last_run.verified_head` still equals HEAD, and the other conditions hold. It means the skill's own uncommitted rebase is still current; it is not a general dirty-plan allowance.
 
@@ -102,7 +106,7 @@ Also record checked, unverified, and total claim counts. Truncation is never `cu
 1. Read or rebuild the passport.
 2. Run the fast path. If `current` or `current_uncommitted`, stop and print the handoff.
 3. Otherwise run the targeted evidence pass.
-4. After a successful plan write, update the passport: post-run digest, verified HEAD, coverage, changes, and claims.
+4. After a successful plan write, update the passport: set `plan.digest` and `post_run_digest` to the new digest, then record the verified HEAD, coverage, changes, claims, open conflicts, and the partial-landing state. A committed rebase must be reachable by the next fast path, so the verified digest becomes the new `plan.digest`.
 5. If the plan write fails or the plan changed mid-run, do not advance the passport. The next run rebuilds from the plan.
 
 The passport is not deleted by a failed run. It is overwritten only after the plan is safely written, and its schema version is checked on every read. Corrupt or unknown-version passports are treated as missing.

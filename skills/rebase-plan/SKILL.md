@@ -28,7 +28,7 @@ A plan that `ce-work` can start without a prior clarification about moved files,
 Resolve `SKILL_DIR` to the directory containing this `SKILL.md`. Run the helper with a working Python 3 interpreter:
 
 ```bash
-PY="$(for c in python3 python py; do command -v "$c" >/dev/null 2>&1 && "$c" -c '' >/dev/null 2>&1 && { echo "$c"; break; }; done)"
+PY="$(for c in python3 python py; do command -v "$c" >/dev/null 2>&1 && "$c" -c 'import sys; raise SystemExit(0 if sys.version_info[0] == 3 else 1)' >/dev/null 2>&1 && { echo "$c"; break; }; done)"
 [ -n "$PY" ] || { echo "no working Python 3 interpreter" >&2; exit 1; }
 ```
 
@@ -36,7 +36,7 @@ PY="$(for c in python3 python py; do command -v "$c" >/dev/null 2>&1 && "$c" -c 
 
 Read `references/input.md` before doing anything else.
 
-1. Resolve the target repo from the session cwd or an explicit `--repo`. A plan path from another checkout is content, not the target; materialize it inside the target before analysis.
+1. Resolve the target repo from the session cwd or an explicit `--repo`. The target must be the session checkout or contain it; an arbitrary external checkout ends `blocked` because the read-only evidence agent cannot reach it. A plan path from another checkout is content, not the target; materialize it inside the target before analysis.
 2. Capture pasted content with a SHA-256, classify completeness and format, and materialize it with exclusive creation at `<target>/plans/<date>-<slug>.md|html` or a user-named path. A collision gets a numeric suffix. Refuse a truncated paste.
 3. Read the plan's section map, not the whole body. Classify it:
    - `ce-unified-plan/v1` with Implementation Units, Verification Contract, and Definition of Done: implementation-ready.
@@ -54,15 +54,17 @@ Read `references/input.md` before doing anything else.
 
 ## Phase 1: Fast path
 
-Read `references/passport.md` for the exact conditions. Run:
+Read `references/passport.md` for the exact conditions. Write the snapshot and passport to the run directory and pass their paths, never inline plan-derived JSON into a shell string:
 
 ```bash
-"$PY" "$SKILL_DIR/scripts/rebase_state.py" fastpath --snapshot "<snapshot.json>" --passport "<passport.json>"
+"$PY" "$SKILL_DIR/scripts/rebase_state.py" snapshot --plan "<path>" --repo "<target>" > "$RUN_DIR/snapshot.json"
+"$PY" "$SKILL_DIR/scripts/rebase_state.py" fastpath \
+  --snapshot "$RUN_DIR/snapshot.json" --passport "$RUN_DIR/passport.json" --plan "<path>"
 ```
 
-`current` requires a clean proven base that is an ancestor of HEAD, no intersecting commit, worktree, or design-corpus change, full coverage, and every claim verified or unchanged. `current_uncommitted` is legal only when the plan digest equals the passport's post-run digest and HEAD has not moved. Anything else enters the targeted path.
+`current` requires a clean proven base that is an ancestor of HEAD, no intersecting commit, worktree, or design-corpus change, full coverage, a matching claim index, and every claim verified or unchanged. `current_uncommitted` is legal only when the plan digest equals the passport's post-run digest and HEAD has not moved. Anything else enters the targeted path.
 
-If the state is `current` or `current_uncommitted`, print the result and the exact `ce-work` command, then stop.
+Before printing the `ce-work` command, run the Phase 5 gate even for `current` or `current_uncommitted`; a plan that fails the structural gate is `blocked`.
 
 ## Phase 2: Evidence
 
@@ -70,7 +72,7 @@ Read `references/probes.md`, `references/reconciliation.md`, and `references/age
 
 1. Compute the inline preflight: target repo identity, base, merge base, changed paths (`git diff --name-status -M`), dirty and untracked paths, design-corpus changes, section map, claim index, and pinned HEAD.
 2. Build the bounded claim index and probe list. Exclude `Sources / Research` and machine-local citations. Cap at 8–12 probes and 60 claims; truncation can never be `current`.
-3. Dispatch the three evidence roles in one parallel batch through the `rebase-evidence` agent: locators, write-set, design anchors. The agent must deny edits, webfetch, websearch, and external directories, and allow only read-only shell. If it cannot be loaded, end `blocked`; do not fall back to a shell-capable agent.
+3. Dispatch the three evidence roles in one parallel batch through the `rebase-evidence` agent: locators, write-set, design anchors. The agent must deny edits, shell, webfetch, websearch, and external directories, and allow only local reads, globs, and greps. Include the absolute `references/evidence-schema.json` path and the staged diff/commit evidence in every packet; a skill-relative schema path is not reachable from the target repo. If the agent cannot be loaded, end `blocked`; do not fall back to a shell-capable agent.
 4. Re-run the matching typed probe for every mechanical claim an agent returns before recording it verified. Agent output supplies candidate targets and design judgment only.
 5. Snapshot `git status` before and after the batch. If it changed, abort and report.
 
@@ -90,21 +92,21 @@ Read `references/markdown-rewrite.md` or `references/html-rewrite.md` for the ac
 
 1. Build a JSON edit list of exact replacements, each scoped to a section, field, and line span.
 2. Re-hash the plan and HEAD. If either moved since the read, end `blocked` and write nothing.
-3. Apply with the helper:
+3. Write the edit list to `$RUN_DIR/edits.json` and apply with the helper:
 
 ```bash
-"$PY" "$SKILL_DIR/scripts/rebase_state.py" apply --plan "<path>" --edits "<edits.json>" \
-  --expect-digest "<digest>" --expect-head "<head>"
+"$PY" "$SKILL_DIR/scripts/rebase_state.py" apply --plan "<path>" --edits "$RUN_DIR/edits.json" \
+  --expect-digest "<digest>" --expect-head "<head>" --require-guards --backup-dir "$RUN_DIR"
 ```
 
 4. Run the deterministic path and symbol sweep for unindexed tokens. If the diff contains anything beyond the intended hunks, restore and report.
-5. Update the passport only after the plan write succeeds. Record the post-run digest, verified HEAD, coverage, and changed claims.
+5. Update the passport only after the plan write succeeds. Set `plan.digest` and `post_run_digest` to the new digest, record the verified HEAD, coverage, and changed claims, and write the passport with `passport-write --data "$RUN_DIR/passport.json"`.
 
 ## Phase 5: Handoff
 
 Read `references/handoff.md` before printing anything.
 
-- Consume passport coverage; do not re-resolve commands or files the evidence pass verified.
+- Run the gate with `rebase_state.py gate --plan "<path>" --passport "$RUN_DIR/passport.json"` before printing anything. Consume passport coverage; do not re-resolve commands or files the evidence pass verified.
 - Print state, base quality, coverage, changed IDs, conflicts, evidence pointers, passport id, and plan digest.
 - Print the exact `ce-work` command only for a clean proven base with full coverage, no plan-scoped conflict, and a completed partial-landing confirmation. A reconstructed or partial run prints no command and names the unchecked claims.
 - When any write-set path changed since the base, list those paths and require the user to confirm none of the affected units landed; without confirmation, end `blocked`.

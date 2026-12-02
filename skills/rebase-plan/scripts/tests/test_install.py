@@ -59,6 +59,28 @@ class InstallTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(target.read_text(), "user-owned\n")
 
+    def test_agent_permissions_are_deny_by_default(self):
+        text = (ROOT / "agents" / "rebase-evidence.md").read_text()
+        self.assertIn('action: "*"', text)
+        self.assertIn("effect: deny", text)
+        for action in ("webfetch", "websearch", "external_directory"):
+            self.assertRegex(text, rf"action: {action}\n\s+resource: \"\*\"\n\s+effect: deny")
+        self.assertNotIn("action: shell", text)
+        self.assertNotIn('action: edit\n    resource: "*"\n    effect: allow', text)
+
+    def test_refuses_install_from_installed_copy(self):
+        self.assertEqual(self.run_script("--install").returncode, 0)
+        installed_script = self.dest("skills", "rebase-plan", "scripts", "install-global.sh")
+        result = subprocess.run(
+            ["bash", str(installed_script), "--install"],
+            env=self.env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("refusing to install from the installed copy", result.stderr)
+
     def test_manifest_uninstall_removes_only_matching_files(self):
         self.assertEqual(self.run_script("--install").returncode, 0)
         target = self.dest("agents", "rebase-evidence.md")

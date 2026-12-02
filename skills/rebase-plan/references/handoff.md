@@ -10,9 +10,13 @@ Run `rebase_state.py gate` with the plan and the updated passport. The gate chec
 - no launch-blocking question;
 - unit dependencies exist and are acyclic;
 - the passport's plan digest matches the current plan;
+- the passport's repo identity matches the target repo;
+- the re-derived claim index, read set, and write set match the passport;
 - `base.quality == proven`;
 - full coverage for locators, write-set, design, and git;
-- every claim is verified or unchanged.
+- no open conflicts in `last_run.conflicts`;
+- the partial-landing confirmation is complete when required;
+- every claim is verified, unchanged, changed, or already upstream.
 
 The gate consumes the passport's coverage. It does not re-resolve Verification Contract commands or re-check `Files` paths the evidence pass already verified.
 

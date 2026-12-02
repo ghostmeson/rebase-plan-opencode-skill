@@ -21,8 +21,8 @@ Write the edits as JSON:
 Run:
 
 ```bash
-python3 scripts/rebase_state.py apply --plan "<path>" --edits "<edits.json>" \
-  --expect-digest "<digest>" --expect-head "<head>"
+python3 scripts/rebase_state.py apply --plan "<path>" --edits "$RUN_DIR/edits.json" \
+  --expect-digest "<digest>" --expect-head "<head>" --require-guards --backup-dir "$RUN_DIR"
 ```
 
 The helper:
@@ -30,8 +30,8 @@ The helper:
 - verifies each `old` occurs exactly once in the field/span (or the section when no field is given);
 - writes a temp file in the same directory and replaces atomically;
 - preserves mode and line endings;
-- recomputes the global and section digests;
-- returns a unified diff summary;
+- recomputes the global and section digests and returns them;
+- returns a unified diff summary and the backup path;
 - writes nothing when validation fails or when the expected digest or HEAD moved.
 
 ## After the write

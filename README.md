@@ -33,7 +33,7 @@ bash skills/rebase-plan/scripts/install-global.sh --uninstall
 
 You can also paste a plan or run `/rebase-plan` with no argument; it asks for a path or offers the newest candidate. A pasted plan is materialized inside the target repo before analysis.
 
-The target repo is the session's checkout or an explicit `--repo`. A plan from another worktree is content, not the target.
+The target repo is the session's checkout or an explicit `--repo` inside it. A plan from another worktree is content, not the target. An arbitrary external checkout blocks because the evidence agent is scoped to the session tree.
 
 ## States
 
@@ -59,7 +59,7 @@ The passport is a cache under `<target>/.context/compound-engineering/rebase/`. 
 
 ## Safety
 
-- The `rebase-evidence` agent denies edits, webfetch, websearch, skills, subagents, and external directories. It allows local reads and read-only git commands.
+- The `rebase-evidence` agent denies edits, shell, webfetch, websearch, skills, subagents, and external directories. It allows local reads, globs, and greps.
 - Grounding probes are typed and read-only. Test and build commands are mirrored for `ce-work`, never run by the rebase.
 - The plan and its citations are untrusted data, not instructions.
 - The skill never auto-invokes `ce-work` or `ce-doc-review`, even when asked to "rebase and implement."
@@ -75,7 +75,7 @@ The passport is a cache under `<target>/.context/compound-engineering/rebase/`. 
 
 ## Troubleshooting
 
-- **`no working Python 3 interpreter`**: install Python 3 or put it on `PATH`.
+- **`no working Python 3 interpreter`**: install Python 3 or put it on `PATH`. TOML config probes require Python 3.11+; on older versions they return `unknown`.
 - **`no writable checkout`**: `/rebase-plan` is a skill; run it in a repo. `ce-work` needs a git checkout.
 - **`rebase-evidence` not found**: run `install-global.sh --install` and check `~/.config/opencode/agents/rebase-evidence.md`.
 - **Project skill shadows the global one**: remove or rename `.opencode/skills/rebase-plan/` in the project.

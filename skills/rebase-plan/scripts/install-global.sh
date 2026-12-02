@@ -109,6 +109,16 @@ status() {
 install() {
   source_check
   shadow_warning
+  src_real="$(cd "$SKILL_SRC" && pwd -P)"
+  if [ -d "$DEST_SKILL" ]; then
+    dest_real="$(cd "$DEST_SKILL" && pwd -P)"
+    case "$src_real/" in
+      "$dest_real/"*)
+        echo "refusing to install from the installed copy: $src_real" >&2
+        return 1
+        ;;
+    esac
+  fi
   if [ -d "$DEST_SKILL" ] && ! dest_skill_owned; then
     echo "refusing to overwrite unmanaged skill: $DEST_SKILL" >&2
     return 1
@@ -121,9 +131,12 @@ install() {
     fi
   done
   mkdir -p "$DEST_ROOT/skills" "$DEST_ROOT/agents" "$DEST_ROOT/commands"
+  STAGE="${DEST_SKILL}.new.$$"
+  rm -rf "$STAGE"
+  cp -R "$SKILL_SRC" "$STAGE"
+  find "$STAGE" -name '__pycache__' -type d -prune -exec rm -rf {} + 2>/dev/null || true
   rm -rf "$DEST_SKILL"
-  cp -R "$SKILL_SRC" "$DEST_SKILL"
-  find "$DEST_SKILL" -name '__pycache__' -type d -prune -exec rm -rf {} + 2>/dev/null || true
+  mv "$STAGE" "$DEST_SKILL"
   cp "$SOURCE_AGENT" "$DEST_AGENT"
   cp "$SOURCE_COMMAND" "$DEST_COMMAND"
   : > "$MANIFEST"

@@ -37,7 +37,7 @@ Run `rebase_state.py apply` with the plan path, the edit list, the expected dige
 
 ## After the write
 
-- Re-run the anchor check. If an anchor disappeared or duplicated, restore the backup and report.
+- Re-run the anchor check. If an anchor disappeared or duplicated, restore the backup returned by `apply` and report.
 - Run the unindexed path and symbol sweep.
 - Update the passport only after the plan write succeeds.
 - A written HTML plan is still subject to the handoff gate: proven base, full coverage, no plan-scoped conflict, and the partial-landing confirmation.

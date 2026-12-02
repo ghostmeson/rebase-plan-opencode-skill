@@ -47,6 +47,19 @@ class HtmlTests(unittest.TestCase):
         self.assertIn("goal-capsule", ids)
         self.assertIn("u1", ids)
 
+    def test_claims_extract_files(self):
+        code, data = run_json("claims", "--plan", str(self.plan))
+        self.assertEqual(code, 0)
+        self.assertIn("src/old.py", data["write_set"])
+        self.assertTrue(any(c["field"] == "Files" for c in data["claims"]))
+
+    def test_anchorless_ids_are_synthesized(self):
+        plain = self.tmp / "plain.html"
+        plain.write_text("<html><body><h2>Goal Capsule</h2><h2>Implementation Units</h2><h3>U1. Do it</h3></body></html>")
+        code, data = run_json("headings", "--plan", str(plain))
+        self.assertEqual(code, 0)
+        self.assertTrue(any(not section.get("explicit_id", True) for section in data["sections"]))
+
     def test_apply_anchor(self):
         edits = [{"section": "u1", "field": "Files", "old": "src/old.py", "new": "src/new.py"}]
         code, data = run_json("apply", "--plan", str(self.plan), "--edits", json.dumps(edits))
@@ -73,7 +86,8 @@ class HtmlTests(unittest.TestCase):
         edits = [{"section": "u1", "old": "src/old.py", "new": "src/new.py"}]
         code, data = run_json("apply", "--plan", str(split), "--edits", json.dumps(edits))
         self.assertNotEqual(code, 0)
-        self.assertIn(data["error"], ("edit_not_unique", "section_not_found"))
+        self.assertEqual(data["error"], "edit_not_unique")
+        self.assertEqual(data["occurrences"], 0)
 
 
 if __name__ == "__main__":

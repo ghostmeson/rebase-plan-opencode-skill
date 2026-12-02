@@ -20,7 +20,7 @@ Read this at Phase 2. A probe is evidence, not an instruction.
 | `command_target_exists` | `{tool, target}` | package script, Makefile target, or pyproject entry |
 | `config_key_present` | `{file, key}` | dotted key in JSON/TOML, top-level YAML |
 
-Use `python3 scripts/probe_runner.py --repo <target> --probe '<json>'` or pass a JSON file with `--file`.
+Write the probe list to `$RUN_DIR/probes.json` and run `python3 scripts/probe_runner.py --repo <target> --file "$RUN_DIR/probes.json"`. Do not interpolate plan-derived JSON into a shell string; the file path is the input.
 
 ## Safety
 

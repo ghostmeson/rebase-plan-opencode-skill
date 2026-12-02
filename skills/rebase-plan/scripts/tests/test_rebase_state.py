@@ -168,7 +168,8 @@ class RebaseStateTests(unittest.TestCase):
         self.plan.write_text(PLAN + "\n<!-- new content -->\n")
         code, data = self.snapshot("--anchor", "src/example.py")
         self.assertEqual(code, 0)
-        self.assertIn(data["base"]["kind"], ("reconstructed", "assumed_head"))
+        self.assertEqual(data["base"]["kind"], "reconstructed")
+        self.assertTrue(data["base"]["commit"])
 
     def test_fastpath_current(self):
         self.repo.commit("add plan")
@@ -206,6 +207,56 @@ class RebaseStateTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(data["state"], "current_uncommitted")
 
+    def _uncommitted_fixture(self):
+        self.repo.commit("add plan")
+        _, snap = self.snapshot()
+        self.plan.write_text(PLAN + "\n<!-- rebased -->\n")
+        _, snap2 = self.snapshot()
+        passport = {
+            "schema": "ce-rebase-passport/v1",
+            "plan": {"path": "docs/plans/example-plan.md", "digest": snap["plan"]["digest"], "post_run_digest": snap2["plan"]["digest"]},
+            "repo": snap2["repo"],
+            "base": snap2["base"],
+            "read_set": ["src/example.py"],
+            "write_set": ["src/example.py"],
+            "claims": [{"id": "U1:path:1", "status": "verified"}],
+            "last_run": {"verified_head": snap2["repo"]["head"], "coverage": {"locators": "ok", "write_set": "ok", "design": "ok", "git": "ok"}},
+        }
+        return snap2, passport
+
+    def test_uncommitted_fastpath_keeps_guards(self):
+        snap, passport = self._uncommitted_fixture()
+        _, data = run_json(STATE, "fastpath", "--snapshot", json.dumps(snap), "--passport", json.dumps(passport))
+        self.assertEqual(data["state"], "current_uncommitted")
+
+        cases = [
+            ("coverage_not_full", "coverage"),
+            ("base_not_proven", "base"),
+            ("unverified_claims", "claims"),
+            ("dirty_paths_intersect", "dirty"),
+            ("design_corpus_changed", "design"),
+            ("changed_paths_intersect", "changed"),
+        ]
+        for reason, key in cases:
+            with self.subTest(reason=reason):
+                s = json.loads(json.dumps(snap))
+                p = json.loads(json.dumps(passport))
+                if key == "coverage":
+                    p["last_run"]["coverage"]["design"] = "partial"
+                elif key == "base":
+                    s["base"]["quality"] = "reconstructed"
+                elif key == "claims":
+                    p["claims"][0]["status"] = "unverified"
+                elif key == "dirty":
+                    s["dirty"].append({"status": "??", "path": "src/example.py"})
+                elif key == "design":
+                    s["design_changes"].append({"status": "M", "path": "docs/architecture.md"})
+                elif key == "changed":
+                    s["changed"].append({"status": "M", "path": "src/example.py"})
+                _, result = run_json(STATE, "fastpath", "--snapshot", json.dumps(s), "--passport", json.dumps(p))
+                self.assertEqual(result["state"], "targeted")
+                self.assertIn(reason, result["reasons"])
+
     def test_apply_field_scope(self):
         self.repo.commit("add plan")
         edits = [{"section": "u1", "field": "Files", "old": "src/example.py", "new": "src/real.py"}]
@@ -217,12 +268,49 @@ class RebaseStateTests(unittest.TestCase):
 
     def test_apply_rejects_non_unique(self):
         self.repo.commit("add plan")
+        self.plan.write_text(PLAN.replace("- Add the thing.", "- Add src/example.py and src/example.py."))
         before = self.plan.read_text()
-        edits = [{"section": "goal-capsule", "old": "Objective", "new": "Objective"}]
+        edits = [{"section": "u1", "field": "Approach", "old": "src/example.py", "new": "src/new.py"}]
         code, data = run_json(STATE, "apply", "--plan", str(self.plan), "--edits", json.dumps(edits))
         self.assertNotEqual(code, 0)
-        self.assertFalse(data["ok"])
+        self.assertEqual(data["error"], "edit_not_unique")
+        self.assertEqual(data["occurrences"], 2)
         self.assertEqual(before, self.plan.read_text())
+
+    def test_apply_multi_edit_after_line_change(self):
+        self.repo.commit("add plan")
+        edits = [
+            {"section": "goal-capsule", "old": "- Objective: Do the thing.", "new": "- Objective: Do the thing.\n- Extra: a new line."},
+            {"section": "u1", "field": "Files", "old": "src/example.py", "new": "src/real.py"},
+        ]
+        code, data = run_json(STATE, "apply", "--plan", str(self.plan), "--edits", json.dumps(edits))
+        self.assertEqual(code, 0, data)
+        text = self.plan.read_text()
+        self.assertIn("- Extra: a new line.", text)
+        self.assertIn("src/real.py", text)
+        self.assertNotIn("src/example.py", text)
+
+    def test_apply_writes_backup(self):
+        self.repo.commit("add plan")
+        backup_dir = self.tmp / ".context" / "backup"
+        edits = [{"section": "u1", "field": "Files", "old": "src/example.py", "new": "src/real.py"}]
+        code, data = run_json(
+            STATE, "apply", "--plan", str(self.plan), "--edits", json.dumps(edits),
+            "--backup-dir", str(backup_dir),
+        )
+        self.assertEqual(code, 0, data)
+        self.assertTrue(data["backup"])
+        self.assertEqual(Path(data["backup"]).read_text(), PLAN)
+
+    def test_apply_preserves_crlf(self):
+        self.repo.commit("add plan")
+        self.plan.write_bytes(PLAN.replace("\n", "\r\n").encode())
+        edits = [{"section": "u1", "field": "Files", "old": "src/example.py", "new": "src/real.py"}]
+        code, data = run_json(STATE, "apply", "--plan", str(self.plan), "--edits", json.dumps(edits))
+        self.assertEqual(code, 0, data)
+        after = self.plan.read_bytes()
+        self.assertIn(b"src/real.py", after)
+        self.assertEqual(after.count(b"\r\n"), after.count(b"\n"))
 
     def test_apply_digest_guard(self):
         self.repo.commit("add plan")
@@ -230,6 +318,30 @@ class RebaseStateTests(unittest.TestCase):
         code, data = run_json(STATE, "apply", "--plan", str(self.plan), "--edits", json.dumps(edits), "--expect-digest", "deadbeef")
         self.assertNotEqual(code, 0)
         self.assertEqual(data["error"], "plan_changed")
+
+    def test_rename_detected(self):
+        self.repo.write("src/a.py", "x = 1\n")
+        self.repo.commit("add a")
+        self.repo.git("mv", "src/a.py", "src/b.py")
+        self.repo.commit("rename a to b")
+        code, data = self.snapshot()
+        self.assertEqual(code, 0)
+        self.assertTrue(any(entry.get("status", "").startswith("R") for entry in data["changed"]))
+
+    def test_design_change_detected(self):
+        self.repo.write("docs/architecture.md", "old\n")
+        self.repo.commit("add architecture")
+        self.repo.write("docs/architecture.md", "new\n")
+        code, data = self.snapshot()
+        self.assertEqual(code, 0)
+        self.assertTrue(data["design_changes"])
+
+    def test_passport_read_corrupt(self):
+        path = self.tmp / "bad-passport.json"
+        path.write_text("{not json")
+        code, data = run_json(STATE, "passport-read", "--path", str(path))
+        self.assertNotEqual(code, 0)
+        self.assertEqual(data["error"], "passport_invalid")
 
     def test_passport_roundtrip(self):
         self.repo.commit("add plan")

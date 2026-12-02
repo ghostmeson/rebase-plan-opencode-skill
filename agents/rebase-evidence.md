@@ -1,5 +1,5 @@
 ---
-description: Read-only evidence agent for rebase-plan. Denies edits, web, search, skills, subagents, and external directories; allows local reads and read-only git.
+description: Read-only evidence agent for rebase-plan. Denies edits, shell, web, search, skills, subagents, and external directories; allows local reads, globs, and greps.
 mode: subagent
 permissions:
   - action: "*"
@@ -13,33 +13,6 @@ permissions:
     effect: allow
   - action: grep
     resource: "*"
-    effect: allow
-  - action: shell
-    resource: "git diff *"
-    effect: allow
-  - action: shell
-    resource: "git log *"
-    effect: allow
-  - action: shell
-    resource: "git show *"
-    effect: allow
-  - action: shell
-    resource: "git rev-parse *"
-    effect: allow
-  - action: shell
-    resource: "git cat-file *"
-    effect: allow
-  - action: shell
-    resource: "git status *"
-    effect: allow
-  - action: shell
-    resource: "rg *"
-    effect: allow
-  - action: shell
-    resource: "grep *"
-    effect: allow
-  - action: shell
-    resource: "test -e *"
     effect: allow
   - action: external_directory
     resource: "*"

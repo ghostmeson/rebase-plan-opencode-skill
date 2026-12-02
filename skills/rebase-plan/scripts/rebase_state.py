@@ -60,6 +60,13 @@ def sha256_text(text: str) -> str:
     return sha256_bytes(text.encode("utf-8"))
 
 
+def load_json_arg(value: str):
+    path = Path(value)
+    if path.is_file():
+        return json.loads(path.read_text())
+    return json.loads(value)
+
+
 def sha256_file(path: Path) -> str:
     return sha256_bytes(path.read_bytes())
 
@@ -146,6 +153,30 @@ def mask_markdown_fences(lines: list[str]) -> list[str]:
     return masked
 
 
+def field_spans(lines: list[str], section: dict) -> list[tuple[str, int, int]]:
+    start = int(section["start_line"])
+    end = int(section["end_line"])
+    masked = mask_markdown_fences(lines)
+    fields = []
+    for idx in range(start - 1, end):
+        match = re.match(r"^\s*\*\*([^*]+):\*\*\s*(.*)$", lines[idx])
+        if match:
+            fields.append((match.group(1).strip(), idx))
+    spans = []
+    for pos, (field, field_start) in enumerate(fields):
+        field_end = fields[pos + 1][1] - 1 if pos + 1 < len(fields) else end - 1
+        for idx in range(field_start + 1, field_end + 1):
+            stripped = lines[idx].strip()
+            if stripped.startswith("```") or stripped.startswith("~~~"):
+                field_end = idx - 1
+                break
+            if masked[idx].strip() and re.match(r"^#{1,3}\s", masked[idx]):
+                field_end = idx - 1
+                break
+        spans.append((field, field_start, field_end))
+    return spans
+
+
 def parse_markdown(text: str) -> list[dict]:
     lines = text.splitlines()
     masked = mask_markdown_fences(lines)
@@ -202,6 +233,7 @@ def parse_html(text: str) -> list[dict]:
             "level": level,
             "heading": heading,
             "id": id_match.group(1) if id_match else section_id(heading),
+            "explicit_id": bool(id_match),
         })
     sections = []
     for pos, head in enumerate(headings):
@@ -219,6 +251,7 @@ def parse_html(text: str) -> list[dict]:
             "end_offset": end,
             "digest": sha256_text(body),
             "format": "html",
+            "explicit_id": head.get("explicit_id", True),
         }
         unit = re.match(r"^U(\d+)\.\s", head["heading"])
         if unit:
@@ -451,12 +484,26 @@ COMMAND_PREFIXES = (
 )
 
 
+def normalize_claim_token(value: str) -> str | None:
+    token = value.strip()
+    if re.match(r"^[a-z][a-z0-9+.-]*://", token, re.I):
+        return None
+    token = re.sub(r":\d+(?::\d+)?$", "", token)
+    return token
+
+
 def looks_like_path(value: str) -> bool:
     if not value or " " in value or value.startswith("-"):
         return False
     if value.startswith("./") or value.startswith("../") or "/" in value:
         return True
     return Path(value).suffix.lower() in PATH_SUFFIXES
+
+
+def field_exists(lines: list[str], section: dict, field: str | None) -> bool:
+    if not field:
+        return True
+    return any(name.lower() == field.lower() for name, _, _ in field_spans(lines, section))
 
 
 def looks_like_command(value: str) -> bool:
@@ -466,9 +513,86 @@ def looks_like_command(value: str) -> bool:
     return any(lowered.startswith(prefix) for prefix in COMMAND_PREFIXES)
 
 
+def command_html_claims(info: dict, max_claims: int) -> dict:
+    text = info["text"]
+    claims = []
+    write_set = set()
+    read_set = set()
+    skip = {"Sources / Research", "Appendix"}
+    for section in info["sections"]:
+        heading = section.get("heading", "")
+        if any(heading.startswith(prefix) for prefix in skip):
+            continue
+        if section.get("level") == 1:
+            continue
+        if any(
+            other is not section
+            and other.get("start_offset", 0) > section.get("start_offset", 0)
+            and other.get("start_offset", 0) < section.get("end_offset", 0)
+            for other in info["sections"]
+        ):
+            continue
+        for field in ("Files", "Approach", "Verification"):
+            start, end = html_field_span(text, section, field)
+            if start == section["start_offset"] and end == section["end_offset"]:
+                continue
+            raw = text[start:end]
+            tokens = re.findall(r"<code[^>]*>(.*?)</code>", raw, re.I | re.S)
+            tokens += re.findall(r"`([^`]+)`", strip_tags(raw))
+            for token in tokens:
+                token = normalize_claim_token(strip_tags(token))
+                if token is None:
+                    continue
+                kind = "path" if looks_like_path(token) else "command" if looks_like_command(token) else None
+                if not kind:
+                    continue
+                key = (section["id"], kind, token)
+                if any((c["section"], c["kind"], c["value"]) == key for c in claims):
+                    continue
+                claim = {
+                    "id": f"{section['id']}:{kind}:{len(claims) + 1}",
+                    "section": section["id"],
+                    "field": field,
+                    "field_span": [start, end],
+                    "span": [start, end],
+                    "kind": kind,
+                    "value": token,
+                    "status": "unverified",
+                }
+                claims.append(claim)
+                if kind == "path":
+                    if field == "Files":
+                        write_set.add(token)
+                    else:
+                        read_set.add(token)
+                if len(claims) >= max_claims:
+                    return {
+                        "ok": True,
+                        "path": info["path"],
+                        "digest": info["digest"],
+                        "claims": claims,
+                        "read_set": sorted(read_set - write_set),
+                        "write_set": sorted(write_set),
+                        "truncated": True,
+                        "max_claims": max_claims,
+                    }
+    return {
+        "ok": True,
+        "path": info["path"],
+        "digest": info["digest"],
+        "claims": claims,
+        "read_set": sorted(read_set - write_set),
+        "write_set": sorted(write_set),
+        "truncated": False,
+        "max_claims": max_claims,
+    }
+
+
 def command_claims(args: argparse.Namespace) -> dict:
     plan = Path(args.plan).resolve()
     info = parse_plan(plan, args.format)
+    if info["format"] == "html":
+        return command_html_claims(info, args.max_claims)
     text = info["text"]
     lines = text.splitlines()
     claims = []
@@ -491,16 +615,12 @@ def command_claims(args: argparse.Namespace) -> dict:
             continue
         start = int(section["start_line"])
         end = int(section["end_line"])
-        fields = []
-        for idx in range(start - 1, end):
-            match = re.match(r"^\s*\*\*([^*]+):\*\*\s*(.*)$", lines[idx])
-            if match:
-                fields.append((match.group(1).strip(), idx))
-        for pos, (field, field_start) in enumerate(fields):
-            field_end = fields[pos + 1][1] - 1 if pos + 1 < len(fields) else end - 1
+        for field, field_start, field_end in field_spans(lines, section):
             for idx in range(field_start, field_end + 1):
                 for token in re.findall(r"`([^`]+)`", lines[idx]):
-                    token = token.strip()
+                    token = normalize_claim_token(token)
+                    if token is None:
+                        continue
                     kind = None
                     if looks_like_path(token):
                         kind = "path"
@@ -538,6 +658,42 @@ def command_claims(args: argparse.Namespace) -> dict:
                             "truncated": True,
                             "max_claims": args.max_claims,
                         }
+    verification = next((section for section in info["sections"] if section["id"] == "verification-contract"), None)
+    if verification:
+        for idx in range(int(verification["start_line"]) - 1, int(verification["end_line"])):
+            for token in re.findall(r"`([^`]+)`", lines[idx]):
+                token = normalize_claim_token(token)
+                if token is None:
+                    continue
+                kind = "path" if looks_like_path(token) else "command" if looks_like_command(token) else None
+                if not kind:
+                    continue
+                key = ("verification-contract", kind, token)
+                if any((c["section"], c["kind"], c["value"]) == key for c in claims):
+                    continue
+                claims.append({
+                    "id": f"verification-contract:{kind}:{len(claims) + 1}",
+                    "section": "verification-contract",
+                    "field": "table",
+                    "field_span": [int(verification["start_line"]), int(verification["end_line"])],
+                    "span": [idx + 1, idx + 1],
+                    "kind": kind,
+                    "value": token,
+                    "status": "unverified",
+                })
+                if kind == "path":
+                    read_set.add(token)
+                if len(claims) >= args.max_claims:
+                    return {
+                        "ok": True,
+                        "path": str(plan),
+                        "digest": info["digest"],
+                        "claims": claims,
+                        "read_set": sorted(read_set - write_set),
+                        "write_set": sorted(write_set),
+                        "truncated": True,
+                        "max_claims": args.max_claims,
+                    }
     return {
         "ok": True,
         "path": str(plan),
@@ -556,6 +712,13 @@ def validate_passport(data: dict) -> None:
     for key in ("plan", "repo", "base", "read_set", "write_set", "claims"):
         if key not in data:
             raise ToolError(f"passport missing {key}")
+    probes = data.get("probes")
+    if probes is not None:
+        if not isinstance(probes, list):
+            raise ToolError("passport probes must be a list")
+        for probe in probes:
+            if not isinstance(probe, dict) or not {"id", "fingerprint", "result"} <= set(probe):
+                raise ToolError("passport probe entries require id, fingerprint, and result")
 
 
 def command_passport_read(args: argparse.Namespace) -> dict:
@@ -587,7 +750,7 @@ def atomic_write(path: Path, data: bytes, mode: int | None = None) -> None:
 def command_passport_write(args: argparse.Namespace) -> dict:
     path = Path(args.path).resolve()
     try:
-        data = json.loads(args.data)
+        data = load_json_arg(args.data)
         validate_passport(data)
     except (json.JSONDecodeError, ToolError) as exc:
         return {"ok": False, "error": "invalid_input", "detail": str(exc)}
@@ -608,12 +771,19 @@ def intersects(changed: list[dict], paths: set[str]) -> list[str]:
 def coverage_full(coverage: dict | None) -> bool:
     if not isinstance(coverage, dict):
         return False
-    return all(coverage.get(key) in ("ok", "not_applicable") for key in REQUIRED_COVERAGE)
+    for key in REQUIRED_COVERAGE:
+        value = coverage.get(key)
+        if key == "git":
+            if value != "ok":
+                return False
+        elif value not in ("ok", "not_applicable"):
+            return False
+    return True
 
 
 def command_fastpath(args: argparse.Namespace) -> dict:
-    snapshot = json.loads(args.snapshot)
-    passport = json.loads(args.passport)
+    snapshot = load_json_arg(args.snapshot)
+    passport = load_json_arg(args.passport)
     validate_passport(passport)
     plan_digest = snapshot.get("plan", {}).get("digest")
     plan = passport.get("plan", {})
@@ -623,35 +793,67 @@ def command_fastpath(args: argparse.Namespace) -> dict:
     base = snapshot.get("base") or {}
     last = passport.get("last_run") or {}
     reasons = []
+    digest_match = plan.get("digest") == plan_digest
+    uncommitted_match = bool(
+        post_run == plan_digest
+        and snapshot.get("base", {}).get("plan_dirty")
+        and last.get("verified_head") == head
+    )
+    if not digest_match and not uncommitted_match:
+        reasons.append("plan_digest_mismatch")
+    if not snapshot.get("repo"):
+        reasons.append("no_repo")
+    else:
+        expected_identity = (passport.get("repo") or {}).get("identity")
+        actual_identity = (snapshot.get("repo") or {}).get("identity")
+        if expected_identity and actual_identity and expected_identity != actual_identity:
+            reasons.append("repo_identity_mismatch")
+    if args.plan:
+        claim_data = command_claims(argparse.Namespace(plan=args.plan, format=None, max_claims=60))
+        if claim_data.get("truncated") or (passport.get("plan") or {}).get("truncated"):
+            reasons.append("claim_index_truncated")
+        expected_claims = {
+            (claim.get("section"), claim.get("kind"), claim.get("value"))
+            for claim in (passport.get("claims") or [])
+        }
+        actual_claims = {
+            (claim.get("section"), claim.get("kind"), claim.get("value"))
+            for claim in (claim_data.get("claims") or [])
+        }
+        if expected_claims != actual_claims:
+            reasons.append("claim_index_mismatch")
+        if set(passport.get("read_set") or []) != set(claim_data.get("read_set") or []):
+            reasons.append("claim_index_mismatch")
+        if set(passport.get("write_set") or []) != set(claim_data.get("write_set") or []):
+            reasons.append("claim_index_mismatch")
+    # The uncommitted exception relaxes only the plan-dirty base kind; every
+    # safety guard still runs so a dirty plan cannot skip coverage or intersections.
+    allowed_base_kinds = ("plan_commit", "plan_commit_dirty") if uncommitted_match else ("plan_commit",)
+    if base.get("kind") not in allowed_base_kinds:
+        reasons.append("base_not_clean_plan_commit")
+    if base.get("quality") != "proven":
+        reasons.append("base_not_proven")
+    if not base.get("ancestor"):
+        reasons.append("base_not_ancestor")
+    if base.get("diverged"):
+        reasons.append("base_diverged")
+    if not uncommitted_match and base.get("plan_dirty"):
+        reasons.append("plan_dirty_without_post_run_match")
+    if not coverage_full(last.get("coverage")):
+        reasons.append("coverage_not_full")
+    read_write = set(passport.get("read_set") or []) | set(passport.get("write_set") or [])
+    if intersects(snapshot.get("changed") or [], read_write):
+        reasons.append("changed_paths_intersect")
+    if intersects(snapshot.get("dirty") or [], read_write):
+        reasons.append("dirty_paths_intersect")
+    if snapshot.get("design_changes"):
+        reasons.append("design_corpus_changed")
+    claims = passport.get("claims") or []
+    if any(claim.get("status") not in ("verified", "unchanged", "changed", "already_upstream") for claim in claims):
+        reasons.append("unverified_claims")
     state = "targeted"
-    if plan.get("digest") != plan_digest:
-        if post_run == plan_digest and snapshot.get("base", {}).get("plan_dirty") and last.get("verified_head") == head:
-            state = "current_uncommitted"
-        else:
-            reasons.append("plan_digest_mismatch")
-    if state == "targeted":
-        if base.get("kind") != "plan_commit":
-            reasons.append("base_not_clean_plan_commit")
-        if base.get("quality") != "proven":
-            reasons.append("base_not_proven")
-        if not base.get("ancestor"):
-            reasons.append("base_not_ancestor")
-        if base.get("diverged"):
-            reasons.append("base_diverged")
-        if not coverage_full(last.get("coverage")):
-            reasons.append("coverage_not_full")
-        read_write = set(passport.get("read_set") or []) | set(passport.get("write_set") or [])
-        if intersects(snapshot.get("changed") or [], read_write):
-            reasons.append("changed_paths_intersect")
-        if intersects(snapshot.get("dirty") or [], read_write):
-            reasons.append("dirty_paths_intersect")
-        if snapshot.get("design_changes"):
-            reasons.append("design_corpus_changed")
-        claims = passport.get("claims") or []
-        if any(claim.get("status") not in ("verified", "unchanged") for claim in claims):
-            reasons.append("unverified_claims")
-        if not reasons:
-            state = "current"
+    if not reasons:
+        state = "current_uncommitted" if uncommitted_match and snapshot.get("base", {}).get("plan_dirty") else "current"
     return {
         "ok": True,
         "state": state,
@@ -678,20 +880,10 @@ def field_line_span(lines: list[str], section: dict, field: str | None) -> tuple
     end = int(section["end_line"])
     if not field:
         return start, end
-    label = re.compile(rf"^\s*\*\*{re.escape(field)}:\*\*|^\s*{re.escape(field)}:", re.I)
-    field_start = None
-    for idx in range(start - 1, end):
-        if label.search(lines[idx]):
-            field_start = idx
-            break
-    if field_start is None:
-        return start, end
-    field_end = end - 1
-    for idx in range(field_start + 1, end):
-        if re.match(r"^\s*\*\*[^*]+:\*\*", lines[idx]) or re.match(r"^#{1,3}\s", lines[idx]):
-            field_end = idx - 1
-            break
-    return field_start + 1, field_end + 1
+    for name, field_start, field_end in field_spans(lines, section):
+        if name.lower() == field.lower():
+            return field_start + 1, field_end + 1
+    return start, end
 
 
 def html_field_span(text: str, section: dict, field: str) -> tuple[int, int]:
@@ -720,6 +912,8 @@ def command_apply(args: argparse.Namespace) -> dict:
         return {"ok": False, "error": "plan_missing", "path": str(plan)}
     old_raw = plan.read_bytes()
     old_digest = sha256_bytes(old_raw)
+    if args.require_guards and (not args.expect_digest or not args.expect_head):
+        return {"ok": False, "error": "guards_required", "detail": "expect digest and head are required"}
     if args.expect_digest and args.expect_digest != old_digest:
         return {"ok": False, "error": "plan_changed", "expected": args.expect_digest, "actual": old_digest}
     if args.expect_head:
@@ -730,7 +924,7 @@ def command_apply(args: argparse.Namespace) -> dict:
         if head != args.expect_head:
             return {"ok": False, "error": "head_changed", "expected": args.expect_head, "actual": head}
     try:
-        edits = json.loads(args.edits)
+        edits = load_json_arg(args.edits)
     except json.JSONDecodeError as exc:
         return {"ok": False, "error": "invalid_edits", "detail": str(exc)}
     if not isinstance(edits, list) or not edits:
@@ -738,7 +932,13 @@ def command_apply(args: argparse.Namespace) -> dict:
     info = parse_plan(plan, args.format)
     text = info["text"]
     lines = text.splitlines()
+    line_starts = [0]
+    for idx, char in enumerate(text):
+        if char == "\n":
+            line_starts.append(idx + 1)
     html = info["format"] == "html"
+    masked_lines = [] if html else mask_markdown_fences(lines)
+    resolved = []
     applied = []
     for edit in edits:
         old = edit.get("old")
@@ -746,8 +946,18 @@ def command_apply(args: argparse.Namespace) -> dict:
         if not isinstance(old, str) or not isinstance(new, str) or old == new:
             return {"ok": False, "error": "invalid_edit", "edit": edit}
         section = find_section(info["sections"], edit.get("section"), edit.get("heading"))
-        if (edit.get("section") or edit.get("heading")) and section is None and not edit.get("span"):
+        if (edit.get("section") or edit.get("heading")) and section is None:
             return {"ok": False, "error": "section_not_found", "edit": edit}
+        if html and section and not section.get("explicit_id", True):
+            return {"ok": False, "error": "html_unstructured", "edit": edit}
+        if html and edit.get("field") and section:
+            body = text[int(section["start_offset"]):int(section["end_offset"])]
+            marker = re.compile(
+                rf"<dt>\s*{re.escape(str(edit['field']))}\s*</dt>|<strong>\s*{re.escape(str(edit['field']))}\s*:?\s*</strong>",
+                re.I,
+            )
+            if not marker.search(body):
+                return {"ok": False, "error": "field_not_found", "edit": edit}
         if html:
             if section:
                 if edit.get("field"):
@@ -756,29 +966,53 @@ def command_apply(args: argparse.Namespace) -> dict:
                     start, end = int(section["start_offset"]), int(section["end_offset"])
             else:
                 start, end = 0, len(text)
-            chunk = text[start:end]
-            if chunk.count(old) != 1:
-                return {"ok": False, "error": "edit_not_unique", "edit": edit, "occurrences": chunk.count(old)}
-            text = text[:start] + chunk.replace(old, new, 1) + text[end:]
+            start_char, end_char = start, end
         else:
             if edit.get("span") and isinstance(edit["span"], list) and len(edit["span"]) == 2:
                 start, end = int(edit["span"][0]), int(edit["span"][1])
             elif section:
+                if edit.get("field") and not field_exists(lines, section, edit.get("field")):
+                    return {"ok": False, "error": "field_not_found", "edit": edit}
                 start, end = field_line_span(lines, section, edit.get("field"))
             else:
                 start, end = 1, len(lines)
-            chunk = "\n".join(lines[start - 1:end])
-            if chunk.count(old) != 1:
-                return {"ok": False, "error": "edit_not_unique", "edit": edit, "occurrences": chunk.count(old)}
-            replaced = chunk.replace(old, new, 1)
-            lines = lines[:start - 1] + replaced.split("\n") + lines[end:]
+            start_char = line_starts[start - 1] if start - 1 < len(line_starts) else len(text)
+            end_char = line_starts[end] if end < len(line_starts) else len(text)
+        chunk = text[start_char:end_char]
+        count = chunk.count(old)
+        if count != 1:
+            return {"ok": False, "error": "edit_not_unique", "edit": edit, "occurrences": count}
+        if not html:
+            offset = chunk.find(old)
+            first_line = start - 1 + chunk[:offset].count("\n")
+            last_line = first_line + old.count("\n")
+            if any(
+                idx < len(masked_lines)
+                and masked_lines[idx].strip() == ""
+                and lines[idx].strip()
+                for idx in range(first_line, min(last_line + 1, len(lines)))
+            ):
+                return {"ok": False, "error": "edit_in_fenced_block", "edit": edit}
+        resolved.append((start_char, end_char, old, new, edit))
+    ordered = sorted(resolved, key=lambda item: item[0])
+    for previous, current in zip(ordered, ordered[1:]):
+        if current[0] < previous[1]:
+            return {"ok": False, "error": "overlapping_edits", "first": previous[4], "second": current[4]}
+    new_text = text
+    for start, end, old, new, edit in sorted(resolved, key=lambda item: item[0], reverse=True):
+        new_text = new_text[:start] + new_text[start:end].replace(old, new, 1) + new_text[end:]
         applied.append({"section": edit.get("section"), "field": edit.get("field"), "old": old, "new": new})
-    new_text = text if html else "\n".join(lines)
     if not new_text.endswith("\n"):
         new_text += "\n"
     new_raw = new_text.encode("utf-8")
     if new_raw == old_raw:
         return {"ok": False, "error": "no_change"}
+    backup_path = None
+    if args.backup_dir:
+        backup_dir = Path(args.backup_dir).resolve()
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        backup_path = backup_dir / f"{plan.stem}.{old_digest}.bak"
+        atomic_write(backup_path, old_raw, 0o600)
     mode = plan.stat().st_mode & 0o777
     atomic_write(plan, new_raw, mode)
     diff = list(difflib.unified_diff(
@@ -788,11 +1022,14 @@ def command_apply(args: argparse.Namespace) -> dict:
         tofile="after",
         lineterm="",
     ))
+    new_info = parse_plan(plan, args.format)
     return {
         "ok": True,
         "plan": str(plan),
         "old_digest": old_digest,
         "new_digest": sha256_bytes(new_raw),
+        "sections": [{"id": section["id"], "digest": section["digest"]} for section in new_info["sections"]],
+        "backup": str(backup_path) if backup_path else None,
         "applied": applied,
         "diff": diff[:200],
     }
@@ -810,15 +1047,22 @@ REQUIRED_SECTIONS = (
 def section_field_text(info: dict, section: dict, field: str) -> str:
     if info["format"] == "html":
         body = info["text"][int(section["start_offset"]):int(section["end_offset"])]
-        pattern = re.compile(
-            rf"<dt>\s*{re.escape(field)}\s*</dt>\s*<dd>(.*?)</dd>",
-            re.I | re.S,
+        marker = re.compile(
+            rf"<dt>\s*{re.escape(field)}\s*</dt>|<strong>\s*{re.escape(field)}\s*:?\s*</strong>",
+            re.I,
         )
-        match = pattern.search(body)
-        return strip_tags(match.group(1)) if match else ""
+        if not marker.search(body):
+            return ""
+        start, end = html_field_span(info["text"], section, field)
+        return strip_tags(info["text"][start:end])
     lines = info["text"].splitlines()
-    start, end = field_line_span(lines, section, field)
-    return "\n".join(lines[start - 1:end])
+    start = int(section["start_line"])
+    end = int(section["end_line"])
+    label = re.compile(rf"^\s*\*\*{re.escape(field)}:\*\*|^\s*{re.escape(field)}:", re.I)
+    if not any(label.search(lines[idx]) for idx in range(start - 1, end)):
+        return ""
+    field_start, field_end = field_line_span(lines, section, field)
+    return "\n".join(lines[field_start - 1:field_end])
 
 
 def dependency_cycle(graph: dict[str, list[str]]) -> list[str]:
@@ -853,13 +1097,24 @@ def dependency_cycle(graph: dict[str, list[str]]) -> list[str]:
 def command_gate(args: argparse.Namespace) -> dict:
     plan = Path(args.plan).resolve()
     info = parse_plan(plan, args.format)
-    passport = json.loads(args.passport)
+    passport = load_json_arg(args.passport)
     validate_passport(passport)
     blockers = []
     ids = {section["id"] for section in info["sections"]}
     missing = [section for section in REQUIRED_SECTIONS if section not in ids]
     if missing:
         blockers.append({"kind": "missing_sections", "sections": missing})
+    if info["format"] == "html":
+        synthesized = [section["id"] for section in info["sections"] if not section.get("explicit_id", True)]
+        if synthesized:
+            blockers.append({"kind": "html_unstructured", "sections": synthesized})
+    seen_ids = {}
+    for section in info["sections"]:
+        seen_ids.setdefault(section["id"], 0)
+        seen_ids[section["id"]] += 1
+    duplicates = sorted(section_id for section_id, count in seen_ids.items() if count > 1)
+    if duplicates:
+        blockers.append({"kind": "duplicate_ids", "sections": duplicates})
     text = info["text"]
     if re.search(r"Resolve Before Planning", text, re.I):
         blockers.append({"kind": "launch_blocking_question"})
@@ -888,9 +1143,38 @@ def command_gate(args: argparse.Namespace) -> dict:
     last = passport.get("last_run") or {}
     if not coverage_full(last.get("coverage")):
         blockers.append({"kind": "coverage_not_full"})
+    if last.get("conflicts"):
+        blockers.append({"kind": "open_conflicts", "conflicts": last.get("conflicts")})
+    if last.get("partial_landing_required") and not last.get("partial_landing_confirmed"):
+        blockers.append({"kind": "partial_landing_unconfirmed"})
+    repo = resolve_repo(plan.parent)
+    if repo:
+        identity = repo_identity(repo)["identity"]
+        expected = (passport.get("repo") or {}).get("identity")
+        if expected and expected != identity:
+            blockers.append({"kind": "repo_identity_mismatch"})
+    claim_data = command_claims(argparse.Namespace(plan=str(plan), format=info["format"], max_claims=60))
+    if claim_data.get("truncated") or (passport.get("plan") or {}).get("truncated"):
+        blockers.append({"kind": "claim_index_truncated"})
+    expected_claims = {
+        (claim.get("section"), claim.get("kind"), claim.get("value"))
+        for claim in (passport.get("claims") or [])
+    }
+    actual_claims = {
+        (claim.get("section"), claim.get("kind"), claim.get("value"))
+        for claim in (claim_data.get("claims") or [])
+    }
+    if expected_claims != actual_claims:
+        blockers.append({"kind": "claim_index_mismatch"})
+    if set(passport.get("read_set") or []) != set(claim_data.get("read_set") or []):
+        blockers.append({"kind": "claim_index_mismatch"})
+    if set(passport.get("write_set") or []) != set(claim_data.get("write_set") or []):
+        blockers.append({"kind": "claim_index_mismatch"})
     claims = passport.get("claims") or []
-    if any(claim.get("status") not in ("verified", "unchanged") for claim in claims):
+    if any(claim.get("status") not in ("verified", "unchanged", "changed", "already_upstream") for claim in claims):
         blockers.append({"kind": "unverified_claims"})
+    if units and not claims:
+        blockers.append({"kind": "empty_claim_index"})
     return {
         "ok": True,
         "eligible": not blockers,
@@ -953,6 +1237,7 @@ def build_parser() -> argparse.ArgumentParser:
     fp = sub.add_parser("fastpath")
     fp.add_argument("--snapshot", required=True)
     fp.add_argument("--passport", required=True)
+    fp.add_argument("--plan")
     fp.set_defaults(func=command_fastpath)
 
     ap = sub.add_parser("apply")
@@ -960,6 +1245,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--edits", required=True)
     ap.add_argument("--expect-digest")
     ap.add_argument("--expect-head")
+    ap.add_argument("--require-guards", action="store_true")
+    ap.add_argument("--backup-dir")
     ap.add_argument("--format", choices=["md", "html"])
     ap.set_defaults(func=command_apply)
 

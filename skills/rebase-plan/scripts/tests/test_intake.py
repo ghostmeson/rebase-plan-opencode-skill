@@ -52,7 +52,8 @@ class IntakeContractTests(unittest.TestCase):
             data = json.loads(proc.stdout)
             self.assertEqual(proc.returncode, 0)
             self.assertTrue(data["ok"])
-            self.assertIn("base", data)
+            self.assertEqual(data["plan"]["relative"], str(plan.resolve()))
+            self.assertEqual(data["base"]["kind"], "assumed_head")
         finally:
             shutil.rmtree(repo, ignore_errors=True)
             shutil.rmtree(other, ignore_errors=True)

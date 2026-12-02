@@ -10,6 +10,8 @@ The target is the main build session's checkout, not the plan file's checkout. R
 2. The session cwd, when `git rev-parse --show-toplevel` succeeds.
 3. Ask. Do not silently use the plan's location.
 
+The target must be the session checkout or contain it. If `--repo` points at an arbitrary external checkout, end `blocked` and ask the user to run from that checkout; the read-only evidence agent's permissions are scoped to the session tree.
+
 If the plan path is outside the target repo, treat it as content: read its bytes, materialize a copy inside the target, and analyze that copy. A plan from another worktree is common; the main thread's repo is authoritative.
 
 ## Input forms

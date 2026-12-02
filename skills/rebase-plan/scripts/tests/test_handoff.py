@@ -89,7 +89,18 @@ class HandoffTests(unittest.TestCase):
         subprocess.run(["git", "add", "-A"], cwd=self.tmp, check=True, capture_output=True)
         subprocess.run(["git", "commit", "-m", "init"], cwd=self.tmp, check=True, capture_output=True)
         self.digest = self.sha(self.plan)
+        _, snapshot = self.snapshot()
+        self.repo = snapshot["repo"]
         self.passport = self.make_passport()
+
+    def snapshot(self):
+        proc = subprocess.run(
+            [sys.executable, str(STATE), "snapshot", "--plan", str(self.plan), "--repo", str(self.tmp)],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        return proc.returncode, json.loads(proc.stdout)
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -99,14 +110,24 @@ class HandoffTests(unittest.TestCase):
         return hashlib.sha256(path.read_bytes()).hexdigest()
 
     def make_passport(self, **overrides):
+        proc = subprocess.run(
+            [sys.executable, str(STATE), "claims", "--plan", str(self.plan)],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        claims_data = json.loads(proc.stdout)
         data = {
             "schema": "ce-rebase-passport/v1",
             "plan": {"path": "docs/plans/handoff.md", "digest": self.digest, "post_run_digest": self.digest},
-            "repo": {"identity": "x", "head": "x"},
+            "repo": self.repo,
             "base": {"kind": "plan_commit", "quality": "proven", "ancestor": True, "diverged": False},
-            "read_set": [],
-            "write_set": [],
-            "claims": [{"id": "U1:path:1", "status": "verified"}],
+            "read_set": claims_data["read_set"],
+            "write_set": claims_data["write_set"],
+            "claims": [
+                {"id": claim["id"], "section": claim["section"], "kind": claim["kind"], "value": claim["value"], "status": "verified"}
+                for claim in claims_data["claims"]
+            ],
             "last_run": {"verified_head": "x", "coverage": {"locators": "ok", "write_set": "ok", "design": "ok", "git": "ok"}},
         }
         data.update(overrides)
@@ -158,6 +179,85 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertFalse(data["eligible"])
         self.assertTrue(any(b["kind"] == "plan_digest_mismatch" for b in data["blockers"]))
+
+    def test_repo_identity_mismatch(self):
+        passport = self.make_passport()
+        passport["repo"]["identity"] = "other"
+        code, data = self.gate(passport)
+        self.assertEqual(code, 0)
+        self.assertFalse(data["eligible"])
+        self.assertTrue(any(b["kind"] == "repo_identity_mismatch" for b in data["blockers"]))
+
+    def test_claim_index_mismatch(self):
+        passport = self.make_passport()
+        passport["write_set"] = []
+        code, data = self.gate(passport)
+        self.assertEqual(code, 0)
+        self.assertFalse(data["eligible"])
+        self.assertTrue(any(b["kind"] == "claim_index_mismatch" for b in data["blockers"]))
+
+    def test_truncated_claim_index_blocks(self):
+        passport = self.make_passport()
+        passport["plan"]["truncated"] = True
+        code, data = self.gate(passport)
+        self.assertEqual(code, 0)
+        self.assertFalse(data["eligible"])
+        self.assertTrue(any(b["kind"] == "claim_index_truncated" for b in data["blockers"]))
+
+    def test_open_conflicts_block(self):
+        passport = self.make_passport()
+        passport["last_run"]["conflicts"] = ["KTD1"]
+        code, data = self.gate(passport)
+        self.assertEqual(code, 0)
+        self.assertFalse(data["eligible"])
+        self.assertTrue(any(b["kind"] == "open_conflicts" for b in data["blockers"]))
+
+    def test_partial_landing_requires_confirmation(self):
+        passport = self.make_passport()
+        passport["last_run"]["partial_landing_required"] = True
+        code, data = self.gate(passport)
+        self.assertEqual(code, 0)
+        self.assertFalse(data["eligible"])
+        self.assertTrue(any(b["kind"] == "partial_landing_unconfirmed" for b in data["blockers"]))
+
+    def test_launch_blocking_question(self):
+        self.plan.write_text(self.plan.read_text() + "\n## Open Questions\n\n### Resolve Before Planning\n\n- One.\n")
+        code, data = self.gate()
+        self.assertEqual(code, 0)
+        self.assertFalse(data["eligible"])
+        self.assertTrue(any(b["kind"] == "launch_blocking_question" for b in data["blockers"]))
+
+    def test_missing_dependency(self):
+        text = self.plan.read_text().replace("**Dependencies:** U1.", "**Dependencies:** U9.")
+        self.plan.write_text(text)
+        code, data = self.gate()
+        self.assertEqual(code, 0)
+        self.assertFalse(data["eligible"])
+        self.assertTrue(any(b["kind"] == "missing_dependencies" for b in data["blockers"]))
+
+    def test_base_not_proven(self):
+        passport = self.make_passport()
+        passport["base"]["quality"] = "reconstructed"
+        code, data = self.gate(passport)
+        self.assertEqual(code, 0)
+        self.assertFalse(data["eligible"])
+        self.assertTrue(any(b["kind"] == "base_not_proven" for b in data["blockers"]))
+
+    def test_unverified_claims(self):
+        passport = self.make_passport()
+        passport["claims"][0]["status"] = "unverified"
+        code, data = self.gate(passport)
+        self.assertEqual(code, 0)
+        self.assertFalse(data["eligible"])
+        self.assertTrue(any(b["kind"] == "unverified_claims" for b in data["blockers"]))
+
+    def test_empty_claim_index(self):
+        passport = self.make_passport()
+        passport["claims"] = []
+        code, data = self.gate(passport)
+        self.assertEqual(code, 0)
+        self.assertFalse(data["eligible"])
+        self.assertTrue(any(b["kind"] == "empty_claim_index" for b in data["blockers"]))
 
     def test_handoff_reference_is_no_auto_invoke(self):
         text = (SKILL_DIR / "references" / "handoff.md").read_text().lower()
