@@ -773,6 +773,108 @@ def command_apply(args: argparse.Namespace) -> dict:
     }
 
 
+REQUIRED_SECTIONS = (
+    "goal-capsule",
+    "product-contract",
+    "implementation-units",
+    "verification-contract",
+    "definition-of-done",
+)
+
+
+def section_field_text(info: dict, section: dict, field: str) -> str:
+    if info["format"] == "html":
+        body = info["text"][int(section["start_offset"]):int(section["end_offset"])]
+        pattern = re.compile(
+            rf"<dt>\s*{re.escape(field)}\s*</dt>\s*<dd>(.*?)</dd>",
+            re.I | re.S,
+        )
+        match = pattern.search(body)
+        return strip_tags(match.group(1)) if match else ""
+    lines = info["text"].splitlines()
+    start, end = field_line_span(lines, section, field)
+    return "\n".join(lines[start - 1:end])
+
+
+def dependency_cycle(graph: dict[str, list[str]]) -> list[str]:
+    visiting = set()
+    visited = set()
+    stack = []
+
+    def visit(node: str) -> list[str]:
+        if node in visiting:
+            index = stack.index(node) if node in stack else 0
+            return stack[index:] + [node]
+        if node in visited:
+            return []
+        visiting.add(node)
+        stack.append(node)
+        for dep in graph.get(node, []):
+            cycle = visit(dep)
+            if cycle:
+                return cycle
+        stack.pop()
+        visiting.remove(node)
+        visited.add(node)
+        return []
+
+    for node in graph:
+        cycle = visit(node)
+        if cycle:
+            return cycle
+    return []
+
+
+def command_gate(args: argparse.Namespace) -> dict:
+    plan = Path(args.plan).resolve()
+    info = parse_plan(plan, args.format)
+    passport = json.loads(args.passport)
+    validate_passport(passport)
+    blockers = []
+    ids = {section["id"] for section in info["sections"]}
+    missing = [section for section in REQUIRED_SECTIONS if section not in ids]
+    if missing:
+        blockers.append({"kind": "missing_sections", "sections": missing})
+    text = info["text"]
+    if re.search(r"Resolve Before Planning", text, re.I):
+        blockers.append({"kind": "launch_blocking_question"})
+    units = {}
+    for section in info["sections"]:
+        unit = section.get("unit")
+        if not unit:
+            continue
+        deps_text = section_field_text(info, section, "Dependencies")
+        deps = sorted(set(re.findall(r"\bU(\d+)\b", deps_text)))
+        units[unit] = [f"U{dep}" for dep in deps]
+    graph = {unit: [dep for dep in deps if dep in units] for unit, deps in units.items()}
+    cycle = dependency_cycle(graph)
+    if cycle:
+        blockers.append({"kind": "dependency_cycle", "cycle": cycle})
+    missing_deps = sorted({dep for deps in units.values() for dep in deps if dep not in units})
+    if missing_deps:
+        blockers.append({"kind": "missing_dependencies", "units": missing_deps})
+    plan_digest = info["digest"]
+    plan_record = passport.get("plan") or {}
+    if plan_digest not in (plan_record.get("digest"), plan_record.get("post_run_digest")):
+        blockers.append({"kind": "plan_digest_mismatch"})
+    base = passport.get("base") or {}
+    if base.get("quality") != "proven":
+        blockers.append({"kind": "base_not_proven", "quality": base.get("quality")})
+    last = passport.get("last_run") or {}
+    if not coverage_full(last.get("coverage")):
+        blockers.append({"kind": "coverage_not_full"})
+    claims = passport.get("claims") or []
+    if any(claim.get("status") not in ("verified", "unchanged") for claim in claims):
+        blockers.append({"kind": "unverified_claims"})
+    return {
+        "ok": True,
+        "eligible": not blockers,
+        "plan": str(plan),
+        "units": units,
+        "blockers": blockers,
+    }
+
+
 def command_validate(args: argparse.Namespace) -> dict:
     plan = Path(args.plan).resolve()
     try:
@@ -840,6 +942,12 @@ def build_parser() -> argparse.ArgumentParser:
     va.add_argument("--plan", required=True)
     va.add_argument("--format", choices=["md", "html"])
     va.set_defaults(func=command_validate)
+
+    ga = sub.add_parser("gate")
+    ga.add_argument("--plan", required=True)
+    ga.add_argument("--passport", required=True)
+    ga.add_argument("--format", choices=["md", "html"])
+    ga.set_defaults(func=command_gate)
     return parser
 
 
