@@ -437,6 +437,119 @@ def command_headings(args: argparse.Namespace) -> dict:
     return {"ok": True, "path": str(plan), "format": info["format"], "digest": info["digest"], "sections": info["sections"]}
 
 
+PATH_SUFFIXES = {
+    ".py", ".pyi", ".js", ".jsx", ".ts", ".tsx", ".go", ".rs", ".rb", ".java",
+    ".kt", ".kts", ".c", ".h", ".cc", ".cpp", ".hpp", ".cs", ".swift", ".php",
+    ".sh", ".bash", ".zsh", ".fish", ".md", ".mdx", ".html", ".css", ".scss",
+    ".json", ".jsonc", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf",
+    ".sql", ".graphql", ".gql", ".proto", ".lock", ".txt", ".csv", ".tsv",
+}
+COMMAND_PREFIXES = (
+    "python", "python3", "pytest", "npm", "pnpm", "yarn", "bun", "node", "npx",
+    "make", "cargo", "go ", "go test", "uv ", "poetry", "ruby", "bundle", "rake",
+    "git ", "rg ", "bash ", "sh ", "zsh ",
+)
+
+
+def looks_like_path(value: str) -> bool:
+    if not value or " " in value or value.startswith("-"):
+        return False
+    if value.startswith("./") or value.startswith("../") or "/" in value:
+        return True
+    return Path(value).suffix.lower() in PATH_SUFFIXES
+
+
+def looks_like_command(value: str) -> bool:
+    if not value or value.startswith("-"):
+        return False
+    lowered = value.lower()
+    return any(lowered.startswith(prefix) for prefix in COMMAND_PREFIXES)
+
+
+def command_claims(args: argparse.Namespace) -> dict:
+    plan = Path(args.plan).resolve()
+    info = parse_plan(plan, args.format)
+    text = info["text"]
+    lines = text.splitlines()
+    claims = []
+    write_set = set()
+    read_set = set()
+    skip = {"Sources / Research", "Appendix"}
+    for section in info["sections"]:
+        heading = section.get("heading", "")
+        if any(heading.startswith(prefix) for prefix in skip):
+            continue
+        if info["format"] == "html" or section.get("level") == 1:
+            continue
+        # Parent headings contain their children; only leaf sections own fields.
+        if any(
+            other is not section
+            and other.get("start_line", 0) > section.get("start_line", 0)
+            and other.get("start_line", 0) <= section.get("end_line", 0)
+            for other in info["sections"]
+        ):
+            continue
+        start = int(section["start_line"])
+        end = int(section["end_line"])
+        fields = []
+        for idx in range(start - 1, end):
+            match = re.match(r"^\s*\*\*([^*]+):\*\*\s*(.*)$", lines[idx])
+            if match:
+                fields.append((match.group(1).strip(), idx))
+        for pos, (field, field_start) in enumerate(fields):
+            field_end = fields[pos + 1][1] - 1 if pos + 1 < len(fields) else end - 1
+            for idx in range(field_start, field_end + 1):
+                for token in re.findall(r"`([^`]+)`", lines[idx]):
+                    token = token.strip()
+                    kind = None
+                    if looks_like_path(token):
+                        kind = "path"
+                    elif looks_like_command(token):
+                        kind = "command"
+                    if not kind:
+                        continue
+                    key = (section["id"], kind, token)
+                    if any((c["section"], c["kind"], c["value"]) == key for c in claims):
+                        continue
+                    claim = {
+                        "id": f"{section['id']}:{kind}:{len(claims) + 1}",
+                        "section": section["id"],
+                        "field": field,
+                        "field_span": [field_start + 1, field_end + 1],
+                        "span": [idx + 1, idx + 1],
+                        "kind": kind,
+                        "value": token,
+                        "status": "unverified",
+                    }
+                    claims.append(claim)
+                    if kind == "path":
+                        if field.lower() == "files":
+                            write_set.add(token)
+                        else:
+                            read_set.add(token)
+                    if len(claims) >= args.max_claims:
+                        return {
+                            "ok": True,
+                            "path": str(plan),
+                            "digest": info["digest"],
+                            "claims": claims,
+                            "read_set": sorted(read_set - write_set),
+                            "write_set": sorted(write_set),
+                            "truncated": True,
+                            "max_claims": args.max_claims,
+                        }
+    return {
+        "ok": True,
+        "path": str(plan),
+        "digest": info["digest"],
+        "claims": claims,
+        "read_set": sorted(read_set - write_set),
+        "write_set": sorted(write_set),
+        "truncated": False,
+        "max_claims": args.max_claims,
+    }
+
+
 def validate_passport(data: dict) -> None:
     if data.get("schema") != SCHEMA:
         raise ToolError(f"unsupported passport schema: {data.get('schema')!r}")
@@ -553,7 +666,7 @@ def find_section(sections: list[dict], section: str | None, heading: str | None)
     if not section and not heading:
         return None
     for item in sections:
-        if section and item.get("id") == section:
+        if section and (item.get("id") == section or item.get("unit", "").lower() == section.lower()):
             return item
         if heading and item.get("heading", "").lower() == heading.lower():
             return item
@@ -694,6 +807,12 @@ def build_parser() -> argparse.ArgumentParser:
     heads.add_argument("--plan", required=True)
     heads.add_argument("--format", choices=["md", "html"])
     heads.set_defaults(func=command_headings)
+
+    claims = sub.add_parser("claims")
+    claims.add_argument("--plan", required=True)
+    claims.add_argument("--format", choices=["md", "html"])
+    claims.add_argument("--max-claims", type=int, default=60)
+    claims.set_defaults(func=command_claims)
 
     pr = sub.add_parser("passport-read")
     pr.add_argument("--path", required=True)
