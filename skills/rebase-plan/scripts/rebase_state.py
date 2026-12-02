@@ -694,6 +694,26 @@ def field_line_span(lines: list[str], section: dict, field: str | None) -> tuple
     return field_start + 1, field_end + 1
 
 
+def html_field_span(text: str, section: dict, field: str) -> tuple[int, int]:
+    start = int(section["start_offset"])
+    end = int(section["end_offset"])
+    body = text[start:end]
+    patterns = (
+        rf"<strong>\s*{re.escape(field)}\s*:?\s*</strong>",
+        rf"<dt>\s*{re.escape(field)}\s*</dt>",
+    )
+    for pattern in patterns:
+        match = re.search(pattern, body, re.I)
+        if not match:
+            continue
+        value_start = match.end()
+        rest = body[value_start:]
+        next_match = re.search(r"<strong>\s*[^<]+:\s*</strong>|<dt>\s*[^<]+\s*</dt>", rest, re.I)
+        value_end = value_start + next_match.start() if next_match else len(body)
+        return start + value_start, start + value_end
+    return start, end
+
+
 def command_apply(args: argparse.Namespace) -> dict:
     plan = Path(args.plan).resolve()
     if not plan.exists():
@@ -726,9 +746,14 @@ def command_apply(args: argparse.Namespace) -> dict:
         if not isinstance(old, str) or not isinstance(new, str) or old == new:
             return {"ok": False, "error": "invalid_edit", "edit": edit}
         section = find_section(info["sections"], edit.get("section"), edit.get("heading"))
+        if (edit.get("section") or edit.get("heading")) and section is None and not edit.get("span"):
+            return {"ok": False, "error": "section_not_found", "edit": edit}
         if html:
             if section:
-                start, end = int(section["start_offset"]), int(section["end_offset"])
+                if edit.get("field"):
+                    start, end = html_field_span(text, section, str(edit["field"]))
+                else:
+                    start, end = int(section["start_offset"]), int(section["end_offset"])
             else:
                 start, end = 0, len(text)
             chunk = text[start:end]
