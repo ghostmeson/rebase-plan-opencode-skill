@@ -171,6 +171,16 @@ class RebaseStateTests(unittest.TestCase):
         self.assertEqual(data["base"]["kind"], "reconstructed")
         self.assertTrue(data["base"]["commit"])
 
+    def test_snapshot_anchors_file(self):
+        anchors = self.tmp / "anchors.txt"
+        anchors.write_text("src/example.py\n")
+        watch = self.tmp / "watch.txt"
+        watch.write_text("docs/architecture.md\n")
+        code, data = self.snapshot("--anchors-file", str(anchors), "--design-watch-file", str(watch))
+        self.assertEqual(code, 0)
+        self.assertIn("base", data)
+        self.assertIn("design_changes", data)
+
     def test_fastpath_current(self):
         self.repo.commit("add plan")
         _, snap = self.snapshot()

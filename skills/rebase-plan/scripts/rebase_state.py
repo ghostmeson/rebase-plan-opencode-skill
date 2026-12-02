@@ -442,13 +442,19 @@ def command_snapshot(args: argparse.Namespace) -> dict:
         plan_rel = str(plan.relative_to(repo))
     except ValueError:
         plan_rel = str(plan)
-    anchors = args.anchor or []
+    anchors = list(args.anchor or [])
+    if args.anchors_file:
+        anchors += [line.strip() for line in Path(args.anchors_file).read_text().splitlines() if line.strip()]
     base = base_record(repo, plan_rel, plan_info["digest"], anchors)
     head = git(repo, "rev-parse", "HEAD", check=False)
     diff_base = base.get("merge_base") if base.get("diverged") else base.get("commit")
     changed = changed_paths(repo, diff_base, head) if diff_base and head else []
     dirty = dirty_paths(repo)
-    watch = args.design_watch or list(DEFAULT_DESIGN_WATCH)
+    watch = list(args.design_watch or [])
+    if args.design_watch_file:
+        watch += [line.strip() for line in Path(args.design_watch_file).read_text().splitlines() if line.strip()]
+    if not watch:
+        watch = list(DEFAULT_DESIGN_WATCH)
     design = design_changes(repo, diff_base, watch) if diff_base else []
     identity = repo_identity(repo)
     return {
@@ -1211,7 +1217,9 @@ def build_parser() -> argparse.ArgumentParser:
     snap.add_argument("--plan", required=True)
     snap.add_argument("--repo")
     snap.add_argument("--anchor", action="append", default=[])
+    snap.add_argument("--anchors-file")
     snap.add_argument("--design-watch", action="append", default=[])
+    snap.add_argument("--design-watch-file")
     snap.set_defaults(func=command_snapshot)
 
     heads = sub.add_parser("headings")

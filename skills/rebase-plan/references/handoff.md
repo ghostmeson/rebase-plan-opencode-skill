@@ -16,7 +16,8 @@ Run `rebase_state.py gate` with the plan and the updated passport. The gate chec
 - full coverage for locators, write-set, design, and git;
 - no open conflicts in `last_run.conflicts`;
 - the partial-landing confirmation is complete when required;
-- every claim is verified, unchanged, changed, or already upstream.
+- every claim is verified, unchanged, changed, or already upstream;
+- no evidence agent missed its 10-minute deadline or the 20-minute total deadline; a missed material category is a coverage failure.
 
 The gate consumes the passport's coverage. It does not re-resolve Verification Contract commands or re-check `Files` paths the evidence pass already verified.
 

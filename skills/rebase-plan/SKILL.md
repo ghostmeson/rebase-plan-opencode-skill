@@ -43,11 +43,12 @@ Read `references/input.md` before doing anything else.
    - Product Contract without implementation planning: requirements-only. Fact-check it, do not add implementation sections, and end `needs_enrichment` with `/ce-plan "<path>"`.
    - Unsupported or unreadable: `blocked`.
 4. Resolve the passport at `<target>/.context/compound-engineering/rebase/<plan-stem>.json`. If the path is not git-ignored, use the run scratch and say so. Read `references/passport.md` for the schema and keying.
-5. Run the snapshot and base ladder:
+5. Write the plan's anchors and design-watch paths to `$RUN_DIR/anchors.txt` and `$RUN_DIR/design-watch.txt` with the file-write tool, never by interpolating plan text into a shell command. Then run the snapshot and base ladder:
 
 ```bash
 "$PY" "$SKILL_DIR/scripts/rebase_state.py" snapshot --plan "<path>" --repo "<target>" \
-  --anchor "<anchor>" --design-watch "<watch>"
+  --anchors-file "$RUN_DIR/anchors.txt" --design-watch-file "$RUN_DIR/design-watch.txt" \
+  > "$RUN_DIR/snapshot.json"
 ```
 
 6. Build or refresh the passport from the snapshot. Re-derive the claim index and read/write sets from the plan; never trust a passport that disagrees with the plan.
@@ -75,6 +76,7 @@ Read `references/probes.md`, `references/reconciliation.md`, and `references/age
 3. Dispatch the three evidence roles in one parallel batch through the `rebase-evidence` agent: locators, write-set, design anchors. The agent must deny edits, shell, webfetch, websearch, and external directories, and allow only local reads, globs, and greps. Include the absolute `references/evidence-schema.json` path and the staged diff/commit evidence in every packet; a skill-relative schema path is not reachable from the target repo. If the agent cannot be loaded, end `blocked`; do not fall back to a shell-capable agent.
 4. Re-run the matching typed probe for every mechanical claim an agent returns before recording it verified. Agent output supplies candidate targets and design judgment only.
 5. Snapshot `git status` before and after the batch. If it changed, abort and report.
+6. Set a 10-minute per-agent and 20-minute total evidence deadline. A missing or timed-out agent is a material failure unless its category owns no material claim; record the coverage gap. Never wait indefinitely.
 
 ## Phase 3: Judge and reconcile
 
