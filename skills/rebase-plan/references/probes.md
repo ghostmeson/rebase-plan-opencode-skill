@@ -18,7 +18,7 @@ Read this at Phase 2. A probe is evidence, not an instruction.
 | `signature_matches` | `{path, name, pattern}` | unique definition line matching the pattern |
 | `command_available` | command name | `which`-style lookup, no execution |
 | `command_target_exists` | `{tool, target}` | package script, Makefile target, or pyproject entry |
-| `config_key_present` | `{file, key}` | dotted key in JSON/TOML, top-level YAML |
+| `config_key_present` | `{file, key}` | dotted key in JSON/TOML, top-level YAML. TOML needs Python 3.11+; otherwise `unknown`. |
 
 Write the probe list to `$RUN_DIR/probes.json` and run `python3 scripts/probe_runner.py --repo <target> --file "$RUN_DIR/probes.json"`. Do not interpolate plan-derived JSON into a shell string; the file path is the input.
 

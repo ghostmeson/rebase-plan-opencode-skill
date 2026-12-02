@@ -28,8 +28,8 @@ A plan that `ce-work` can start without a prior clarification about moved files,
 Resolve `SKILL_DIR` to the directory containing this `SKILL.md`. Run the helper with a working Python 3 interpreter:
 
 ```bash
-PY="$(for c in python3 python py; do command -v "$c" >/dev/null 2>&1 && "$c" -c 'import sys; raise SystemExit(0 if sys.version_info[0] == 3 else 1)' >/dev/null 2>&1 && { echo "$c"; break; }; done)"
-[ -n "$PY" ] || { echo "no working Python 3 interpreter" >&2; exit 1; }
+PY="$(for c in python3 python py; do command -v "$c" >/dev/null 2>&1 && "$c" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)' >/dev/null 2>&1 && { echo "$c"; break; }; done)"
+[ -n "$PY" ] || { echo "no working Python 3.10+ interpreter" >&2; exit 1; }
 ```
 
 ## Phase 0: Intake and identity

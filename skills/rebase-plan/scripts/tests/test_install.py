@@ -31,6 +31,19 @@ class InstallTests(unittest.TestCase):
     def dest(self, *parts):
         return self.home / ".config" / "opencode" / Path(*parts)
 
+    def test_root_wrapper(self):
+        wrapper = ROOT / "install.sh"
+        self.assertTrue(wrapper.exists())
+        result = subprocess.run(
+            ["bash", str(wrapper), "--check"],
+            cwd=str(ROOT),
+            env=self.env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertNotEqual(result.returncode, 0)
+
     def test_check_install_uninstall(self):
         before = self.run_script("--check")
         self.assertNotEqual(before.returncode, 0)
