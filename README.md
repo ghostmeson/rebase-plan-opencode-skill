@@ -30,8 +30,8 @@ A plan written yesterday may name files that moved, symbols that were renamed, v
 ### One command from the repo
 
 ```bash
-git clone https://github.com/ghostmeson/rebase-plan-open-code-skill.git
-cd rebase-plan-open-code-skill
+git clone https://github.com/ghostmeson/rebase-plan-opencode-skill.git
+cd rebase-plan-opencode-skill
 ./install.sh --check
 ./install.sh --install
 ./install.sh --check
